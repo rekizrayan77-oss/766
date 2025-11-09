@@ -1,0 +1,781 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>Fusée Spatiale Deluxe — Ultimate</title>
+<style>
+  body{margin:0;padding:0;height:100vh;overflow:hidden;font-family:Arial,sans-serif;background:linear-gradient(180deg,#000428,#004e92);color:white;}
+  #gameContainer{position:relative;width:100%;height:100%;display:flex;justify-content:center;align-items:center;}
+  canvas{background:radial-gradient(circle,#001a33,#000);border:3px solid #00d4ff;box-shadow:0 0 30px #00d4ff80;}
+  #screen{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;background:#000000dd;z-index:20;}
+  button{padding:12px 35px;margin:8px;font-size:20px;border:none;border-radius:50px;cursor:pointer;background:linear-gradient(135deg,#667eea,#764ba2);color:white;font-weight:bold;}
+  input{padding:12px 20px;font-size:18px;border:2px solid #00d4ff;border-radius:25px;background:#ffffff22;color:white;text-align:center;}
+  #scoreDisplay{position:absolute;top:20px;left:20px;font-size:20px;display:flex;gap:12px;align-items:center;}
+  #pauseBtn{position:absolute;top:20px;right:20px;display:none;}
+  .podium{padding:15px;margin-top:15px;background:#ffffff22;border-radius:15px;color:#001;}
+  .podium ol{padding-left:1rem;}
+  .confettiMsg{font-size:48px;margin-top:12px;animation:pop 900ms ease-out;}
+  @keyframes pop{0%{transform:scale(.6);opacity:0}60%{transform:scale(1.08);opacity:1}100%{transform:scale(1)}}
+  .smallText{font-size:14px;opacity:.9}
+</style>
+</head>
+<body>
+<div id="gameContainer">
+  <div id="scoreDisplay" style="display:none;">
+    <div>J: <span id="score">0</span></div>
+    <div id="iaScores" class="smallText"></div>
+  </div>
+  <button id="pauseBtn" style="display:none;">⏸ Pause</button>
+  <div id="screen"><h1>🚀 Fusée Spatiale 🚀</h1><button id="startBtn">Démarrer</button></div>
+  <canvas id="game" width="600" height="800"></canvas>
+</div>
+
+<script>
+/* -------------------------
+   Variables globales
+   ------------------------- */
+const canvas=document.getElementById('game');
+const ctx=canvas.getContext('2d');
+const screen=document.getElementById('screen');
+const startBtn=document.getElementById('startBtn');
+const pauseBtn=document.getElementById('pauseBtn');
+const scoreDisplay=document.getElementById('scoreDisplay');
+const scoreSpan=document.getElementById('score');
+const iaScoresDiv=document.getElementById('iaScores');
+
+let pseudo="", score=0, bestSolo=0, mode="solo", difficulty="easy";
+let gameRunning=false, gamePaused=false;
+let keys={}, particleList=[], bullets=[], asteroids=[], bonuses=[], iaPlayers=[];
+let asteroidSpawnTimer=0, asteroidSpawnInterval=60;
+let nextBonusTrigger=100, BONUS_INTERVAL=100;
+let player={x:280,y:740,w:40,h:60,shield:false,laser:false,bonusTimers:{}};
+let laserFireCooldown=0;
+let GAME_WIN_SCORE=5000;
+let confettiParticles=[];
+let celebrationActive=false;
+
+/* Sounds (optional - ensure files in sounds/) */
+const laserSound=new Audio('sounds/laser.mp3');
+const bonusSound=new Audio('sounds/bonus.mp3');
+const explosionSound=new Audio('sounds/explosion.mp3');
+const shieldSound=new Audio('sounds/shield.mp3');
+laserSound.volume=.6; bonusSound.volume=.9; explosionSound.volume=.9; shieldSound.volume=.8;
+
+/* -------------------------
+   Evénements clavier & UI
+   ------------------------- */
+document.addEventListener('keydown', e => keys[e.code]=true);
+document.addEventListener('keyup', e => keys[e.code]=false);
+startBtn && (startBtn.onclick = menuPseudo);
+pauseBtn.onclick = togglePause;
+
+/* -------------------------
+   Particules utilitaires
+   ------------------------- */
+function spawnParticles(x,y,color,size,count,spread=3,life=30){
+  for(let i=0;i<count;i++){
+    particleList.push({
+      x,y,
+      dx:(Math.random()*2-1)*spread,
+      dy:(Math.random()*2-1)*spread,
+      size: size*(0.6+Math.random()*0.8),
+      life: life*(0.7+Math.random()*0.8),
+      color
+    });
+  }
+}
+function drawParticles(){
+  for(let i=particleList.length-1;i>=0;i--){
+    const p=particleList[i];
+    p.x+=p.dx; p.y+=p.dy; p.life--;
+    ctx.globalAlpha=Math.max(0, p.life/40);
+    ctx.fillStyle=p.color;
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.size,0,Math.PI*2); ctx.fill();
+    ctx.globalAlpha=1;
+    if(p.life<=0) particleList.splice(i,1);
+  }
+}
+
+/* -------------------------
+   Menus
+   ------------------------- */
+function menuPseudo(){
+  screen.style.display='flex';
+  screen.innerHTML = `<h1>🚀 Fusée Spatiale 🚀</h1>
+    <p>Entrez votre pseudo:</p>
+    <input id="pseudoInput" maxlength="15" />
+    <div>
+      <button id="validatePseudo">Valider</button>
+    </div>`;
+  document.getElementById('validatePseudo').onclick = ()=> {
+    pseudo=document.getElementById('pseudoInput').value||'Joueur';
+    menuMain();
+  };
+}
+function menuMain(){
+  screen.style.display='flex';
+  screen.innerHTML = `<h1>🚀 Fusée Spatiale 🚀</h1>
+    <p>Bonjour ${pseudo}!</p>
+    <div>
+      <button id="soloBtn">Solo</button>
+      <button id="multiBtn">Multijoueur</button>
+    </div>`;
+  document.getElementById('soloBtn').onclick = ()=>startSolo();
+  document.getElementById('multiBtn').onclick = ()=>menuMulti();
+}
+function menuMulti(){
+  screen.style.display='flex';
+  screen.innerHTML = `<h1>🚀 Mode Multi</h1>
+    <p>Choisir difficulté IA</p>
+    <div>
+      <button id="easyBtn">Facile</button>
+      <button id="mediumBtn">Moyen</button>
+      <button id="hardBtn">Difficile</button>
+    </div>`;
+  document.getElementById('easyBtn').onclick=()=>startMulti('easy');
+  document.getElementById('mediumBtn').onclick=()=>startMulti('medium');
+  document.getElementById('hardBtn').onclick=()=>startMulti('hard');
+}
+
+/* -------------------------
+   Init / Lancement
+   ------------------------- */
+function startSolo(){ mode='solo'; initGame(); }
+function startMulti(diff){ mode='multi'; difficulty=diff; initGame(); }
+
+function initGame(){
+  screen.style.display='none';
+  score=0; scoreSpan.textContent=score;
+  asteroids=[]; bonuses=[]; particleList=[]; bullets=[]; iaPlayers=[]; confettiParticles=[];
+  player={x:280,y:740,w:40,h:60,shield:false,laser:false,bonusTimers:{}};
+  gameRunning=true; gamePaused=false; celebrationActive=false;
+  asteroidSpawnInterval = (mode==='multi' && difficulty==='hard') ? 40 : 60;
+  scoreDisplay.style.display='flex';
+  pauseBtn.style.display='block';
+  nextBonusTrigger=100;
+  if(mode==='multi') initIA();
+  requestAnimationFrame(gameLoop);
+}
+
+/* -------------------------
+   IA : initialisation
+   ------------------------- */
+function initIA(){
+  const colors=["#ff6b6b","#ffd93d","#6bcf7f","#a29bfe"];
+  const names=["Astro","Nova","Cosmos","Stellar"];
+  iaPlayers=[];
+  for(let i=0;i<4;i++){
+    iaPlayers.push({
+      x:80 + i*120,
+      y:740,
+      w:40,h:60,
+      color:colors[i],
+      name:names[i],
+      alive:true,
+      dx:0, dy:0,
+      speed: (difficulty==='hard'?5:(difficulty==='medium'?4:3)),
+      shield:false, laser:false,
+      bonusTimers:{},
+      score:0,
+      fireCooldown: 0
+    });
+  }
+  updateIAScoreDisplay();
+}
+
+/* -------------------------
+   Contrôles joueur
+   ------------------------- */
+function movePlayer(){
+  if(keys.ArrowLeft && player.x>0) player.x -= 6;
+  if(keys.ArrowRight && player.x+player.w < canvas.width) player.x += 6;
+  if(keys.ArrowUp && player.y>0) player.y -= 4;
+  if(keys.ArrowDown && player.y+player.h < canvas.height) player.y += 4;
+  if(keys.Space && player.laser && laserFireCooldown<=0) fireBullet(player);
+}
+
+/* -------------------------
+   BULLETS (laser -> balle)
+   ------------------------- */
+function fireBullet(shooter){
+  // shooter: player or ia
+  const bulletSpeed = 8 + (shooter === player ? 0 : 0);
+  const bx = shooter.x + shooter.w/2;
+  const by = shooter.y; // shoots upward
+  bullets.push({
+    x: bx,
+    y: by,
+    r: 6,
+    vx: 0,
+    vy: -bulletSpeed,
+    owner: shooter
+  });
+  if(shooter === player){
+    laserSound.currentTime=0; laserSound.play();
+    laserFireCooldown = 10;
+  } else {
+    shooter.fireCooldown = 12; // IA fire cooldown
+    if(laserSound) { laserSound.currentTime = 0; laserSound.play(); }
+  }
+}
+
+/* draw bullets */
+function drawBullets(){
+  for(let i=bullets.length-1;i>=0;i--){
+    const b = bullets[i];
+    b.x += b.vx; b.y += b.vy;
+    // bullet as small glowing ball
+    ctx.beginPath();
+    ctx.fillStyle = '#ff3333';
+    ctx.globalAlpha = 0.95;
+    ctx.arc(b.x, b.y, b.r, 0, Math.PI*2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    // trail particle
+    spawnParticles(b.x, b.y+2, '#ff8c00', 1, 1, 0.6, 12);
+    // bounds
+    if(b.y < -20) bullets.splice(i,1);
+  }
+}
+
+/* -------------------------
+   Explosions & collisions
+   ------------------------- */
+function explodeAt(x,y,intensity=20){
+  explosionSound.currentTime=0; explosionSound.play();
+  for(let i=0;i<intensity;i++){
+    const c = ['#ff4500','#ff8c00','#ff6347'][Math.floor(Math.random()*3)];
+    particleList.push({
+      x, y,
+      dx:(Math.random()*2-1)*4,
+      dy:(Math.random()*2-1)*4,
+      size:2+Math.random()*4,
+      life:20+Math.random()*25,
+      color:c
+    });
+  }
+}
+
+/* -------------------------
+   Bonuses
+   ------------------------- */
+function spawnBonus(){
+  const types = ['shield','laser','score'];
+  const type = types[Math.floor(Math.random()*types.length)];
+  const s = 30;
+  const icon = type==='shield' ? '🛡️' : (type==='laser' ? '🔫' : '🏆');
+  bonuses.push({ x: Math.random()*(canvas.width-s), y: -s, w:s,h:s, speed:3, type, icon });
+}
+function giveBonusTo(entity, type){
+  bonusSound.currentTime=0; bonusSound.play();
+  const now = Date.now();
+  // each entity keeps own bonusTimers object: { type: expirationTimestamp }
+  entity.bonusTimers = entity.bonusTimers || {};
+  entity.bonusTimers[type] = now + 15000; // 15s exact
+  if(type==='shield'){ entity.shield = true; if(entity===player) shieldSound.play(); }
+  if(type==='laser'){ entity.laser = true; }
+  if(type==='score'){ if(entity===player){ score += 100; scoreSpan.textContent = score; } else { entity.score += 100; } }
+}
+
+/* check and update active bonuses (disable when expired) */
+function updateBonusesTimers(){
+  const now = Date.now();
+  const checkEntity = (e) => {
+    if(!e.bonusTimers) return;
+    for(const t in {...e.bonusTimers}){
+      if(e.bonusTimers[t] && now > e.bonusTimers[t]){
+        // expire
+        if(t==='shield') e.shield=false;
+        if(t==='laser') e.laser=false;
+        delete e.bonusTimers[t];
+      }
+    }
+  };
+  checkEntity(player);
+  iaPlayers.forEach(checkEntity);
+}
+
+/* -------------------------
+   Astéroides
+   ------------------------- */
+function spawnAsteroid(){
+  let s = 20 + Math.random()*40;
+  asteroids.push({
+    x: Math.random()*(canvas.width - s),
+    y: -s,
+    w: s, h: s,
+    speed: 2 + Math.random()*2 + (score/1500)
+  });
+}
+
+/* -------------------------
+   Dessin fusée (vraie forme)
+   ------------------------- */
+function drawRocket(p, isPlayer=true){
+  // Gradient body
+  const grad = ctx.createLinearGradient(p.x, p.y, p.x, p.y + p.h);
+  grad.addColorStop(0, isPlayer ? '#00d4ff' : p.color);
+  grad.addColorStop(1, isPlayer ? '#0080ff' : p.color);
+  ctx.fillStyle = grad;
+  ctx.strokeStyle = '#87CEEB';
+  ctx.lineWidth = 2;
+
+  // Body (pointed nose)
+  ctx.beginPath();
+  ctx.moveTo(p.x + p.w/2, p.y);
+  ctx.lineTo(p.x + p.w*0.9, p.y + p.h*0.35);
+  ctx.lineTo(p.x + p.w*0.75, p.y + p.h);
+  ctx.lineTo(p.x + p.w*0.25, p.y + p.h);
+  ctx.lineTo(p.x + p.w*0.1, p.y + p.h*0.35);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Cockpit (rounded)
+  ctx.fillStyle = '#87CEEB';
+  ctx.beginPath();
+  ctx.arc(p.x + p.w/2, p.y + p.h*0.36, p.w*0.16, 0, Math.PI*2);
+  ctx.fill();
+
+  // Engine flame (animated)
+  ctx.fillStyle = '#ffb347';
+  ctx.beginPath();
+  ctx.moveTo(p.x + p.w*0.25, p.y + p.h);
+  ctx.lineTo(p.x + p.w/2, p.y + p.h + 12 + Math.random()*8);
+  ctx.lineTo(p.x + p.w*0.75, p.y + p.h);
+  ctx.closePath();
+  ctx.fill();
+
+  // Shield
+  if(p.shield){
+    const r = Math.max(p.w, p.h)/1.2 + Math.sin(Date.now()/120) * 3;
+    ctx.strokeStyle = '#00caff';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(p.x + p.w/2, p.y + p.h/2, r, 0, Math.PI*2);
+    ctx.stroke();
+  }
+
+  // Bonus near-end indicator (blink)
+  if(p.bonusTimers){
+    for(const t in p.bonusTimers){
+      const remain = p.bonusTimers[t] - Date.now();
+      if(remain>0 && remain<3000){
+        // blink
+        if(Math.floor(Date.now()/200)%2===0){
+          ctx.globalAlpha = 0.4;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(p.x-6, p.y-6, p.w+12, p.h+12);
+          ctx.globalAlpha = 1;
+        }
+      }
+    }
+  }
+}
+
+/* -------------------------
+   Collisions util
+   ------------------------- */
+function rectsOverlap(a,b){
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+function circleRectOverlap(cx, cy, r, rect){
+  // approximate circle-rect collision
+  const closestX = Math.max(rect.x, Math.min(cx, rect.x + rect.w));
+  const closestY = Math.max(rect.y, Math.min(cy, rect.y + rect.h));
+  const dx = cx - closestX;
+  const dy = cy - closestY;
+  return (dx*dx + dy*dy) <= (r*r);
+}
+
+/* -------------------------
+   IA: comportement & stratégie
+   ------------------------- */
+function updateIA(dt){
+  // dt not used extensively but could be for smoother motion
+  iaPlayers.forEach(ai=>{
+    if(!ai.alive) return;
+
+    // simple sensory scan
+    const nearbyAsteroids = asteroids.filter(a => Math.abs(a.x - ai.x) < 120 && a.y < ai.y + 200 && a.y > ai.y - 200);
+    const aheadAsteroid = asteroids.find(a => Math.abs((a.x + a.w/2) - (ai.x + ai.w/2)) < 30 && a.y < ai.y && a.y > ai.y - 400);
+    const nearestBonus = bonuses.reduce((best,b)=> {
+      const d = Math.hypot(b.x - ai.x, b.y - ai.y);
+      return (!best || d < best.d) ? {b, d} : best;
+    }, null);
+
+    // Difficulty affects decision thresholds and reaction times
+    const params = (difficulty === 'hard') ? {evadeFactor:1.2,aggro:0.85,reactProb:0.98}
+                   : (difficulty === 'medium') ? {evadeFactor:1.0,aggro:0.6,reactProb:0.7}
+                   : {evadeFactor:0.7,aggro:0.35,reactProb:0.4};
+
+    // Evade: if asteroid near on collision path, move horizontally/vertically away
+    let moveX = 0, moveY = 0;
+    if(nearbyAsteroids.length){
+      // choose the most threatening asteroid
+      const threat = nearbyAsteroids.reduce((mx, a)=>{
+        const dist = Math.hypot((a.x+a.w/2)-(ai.x+ai.w/2), (a.y+a.h/2)-(ai.y+ai.h/2));
+        return (!mx || dist < mx.dist) ? {a, dist} : mx;
+      }, null).a;
+
+      // try to move away from the predicted path
+      if(Math.random() < params.reactProb){
+        if(threat.x + threat.w/2 > ai.x + ai.w/2) moveX -= 1; else moveX += 1;
+        // also possibly move forward/backwards in Y for dodge
+        if(threat.y < ai.y) moveY += 1; else moveY -= 1;
+      }
+    }
+
+    // Seek bonuses if reasonable
+    if(nearestBonus && Math.random() < params.aggro){
+      const bx = nearestBonus.b.x;
+      const by = nearestBonus.b.y;
+      // move toward bonus
+      if(Math.abs(bx - ai.x) > 6) moveX += (bx > ai.x) ? 1 : -1;
+      if(Math.abs(by - ai.y) > 6) moveY += (by > ai.y) ? 1 : -1;
+    }
+
+    // If asteroid ahead and AI has laser, try to fire
+    if(aheadAsteroid && ai.laser && Math.random() < params.reactProb){
+      // align horizontally then fire
+      if(Math.abs((ai.x+ai.w/2) - (aheadAsteroid.x+aheadAsteroid.w/2)) < 18){
+        if(ai.fireCooldown <= 0) fireBullet(ai);
+      } else {
+        moveX += (aheadAsteroid.x + aheadAsteroid.w/2 > ai.x + ai.w/2) ? 1 : -1;
+      }
+    }
+
+    // Random wandering
+    if(Math.random() < 0.01) moveX += (Math.random()<0.5?-1:1);
+    if(Math.random() < 0.008) moveY += (Math.random()<0.5?-1:1);
+
+    // movement smoothing & clamp
+    ai.x += moveX * ai.speed * 0.75 * (params.evadeFactor);
+    ai.y += moveY * ai.speed * 0.55 * (params.evadeFactor);
+    ai.x = Math.max(0, Math.min(canvas.width - ai.w, ai.x));
+    ai.y = Math.max(0, Math.min(canvas.height - ai.h, ai.y));
+
+    // small chance to pick up a bonus in front (simulate intentionality)
+    bonuses.forEach((b, bi) => {
+      if(rectsOverlap(ai, b)){
+        giveBonusTo(ai, b.type);
+        bonuses.splice(bi,1);
+      }
+    });
+
+    // Reduce fire cooldown
+    if(ai.fireCooldown > 0) ai.fireCooldown--;
+
+    // When killed by asteroid, mark dead
+    // handled elsewhere in collision checks
+  });
+  updateIAScoreDisplay();
+}
+
+function updateIAScoreDisplay(){
+  if(mode !== 'multi') { iaScoresDiv.innerHTML = ''; return; }
+  iaScoresDiv.innerHTML = iaPlayers.map(ai => `${ai.name}: ${ai.score}`).join(' | ');
+}
+
+/* -------------------------
+   Main game loop
+   ------------------------- */
+function gameLoop(){
+  if(!gameRunning || gamePaused) return;
+  // Update physics & logic
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  // stars background
+  ctx.fillStyle = 'white';
+  for(let i=0;i<40;i++){ let x=(i*137)%canvas.width, y=((i*137+score*2)%canvas.height); ctx.fillRect(x,y,2,2); }
+
+  // Player controls & timers
+  if(laserFireCooldown>0) laserFireCooldown--;
+  movePlayer();
+  updateBonusesTimers();
+
+  // Spawn asteroids progressively faster
+  asteroidSpawnTimer++;
+  if(asteroidSpawnTimer >= asteroidSpawnInterval){ spawnAsteroid(); asteroidSpawnTimer=0; if(asteroidSpawnInterval>20) asteroidSpawnInterval -= 0.35; }
+
+  // Spawn bonus when score crosses thresholds
+  if(score >= nextBonusTrigger){ spawnBonus(); nextBonusTrigger += BONUS_INTERVAL; }
+
+  // Update bullets
+  drawBullets();
+
+  // Update asteroids
+  for(let i=asteroids.length-1;i>=0;i--){
+    const a = asteroids[i];
+    a.y += a.speed;
+    // Draw asteroid
+    ctx.fillStyle = '#888';
+    ctx.beginPath();
+    ctx.arc(a.x + a.w/2, a.y + a.h/2, a.w/2, 0, Math.PI*2);
+    ctx.fill();
+
+    // off-screen => remove and reward small points to all alive players (to keep flow)
+    if(a.y > canvas.height + 50){
+      asteroids.splice(i,1);
+      score += 10; scoreSpan.textContent = score;
+      checkWin();
+      continue;
+    }
+
+    // collision bullet <-> asteroid
+    for(let j=bullets.length-1;j>=0;j--){
+      const b = bullets[j];
+      if(circleRectOverlap(b.x, b.y, b.r, a)){
+        // explosion at impact
+        explodeAt(b.x, b.y, 22);
+        // Award points to shooter
+        const shooter = b.owner;
+        if(shooter === player){ score += 10; scoreSpan.textContent = score; }
+        else { shooter.score += 10; updateIAScoreDisplay(); }
+        // remove asteroid and bullet
+        asteroids.splice(i,1);
+        bullets.splice(j,1);
+        checkWin();
+        break;
+      }
+    }
+
+    // collision asteroid <-> player
+    if(rectsOverlap(player, a)){
+      if(player.shield){
+        spawnParticles(a.x + a.w/2, a.y + a.h/2, '#00caff', 3, 20, 3, 30);
+        asteroids.splice(i,1);
+      } else {
+        endGame(); return;
+      }
+    }
+
+    // collision asteroid <-> IA
+    iaPlayers.forEach(ai=>{
+      if(!ai.alive) return;
+      if(rectsOverlap(ai, a)){
+        if(ai.shield){
+          spawnParticles(a.x + a.w/2, a.y + a.h/2, '#00caff', 3, 15, 3, 30);
+          // push asteroid off-screen
+          a.y = canvas.height + 100;
+        } else {
+          ai.alive = false;
+        }
+      }
+    });
+
+  } // end asteroids loop
+
+  // Update bonuses movement & pickup by player
+  for(let i=bonuses.length-1;i>=0;i--){
+    const b=bonuses[i];
+    b.y += b.speed;
+    ctx.font = "28px Arial";
+    ctx.fillText(b.icon, b.x + 6, b.y + b.h - 6);
+    // player pickup
+    if(rectsOverlap(player, b)){
+      giveBonusTo(player, b.type); bonuses.splice(i,1); continue;
+    }
+    // IA pickup
+    for(const ai of iaPlayers){
+      if(ai.alive && rectsOverlap(ai, b)){
+        giveBonusTo(ai, b.type);
+        bonuses.splice(i,1);
+        break;
+      }
+    }
+    if(b.y > canvas.height + 50) bonuses.splice(i,1);
+  }
+
+  // draw rockets (player)
+  drawRocket(player, true);
+
+  // update IA behavior & draw
+  updateIA();
+  updateIA(0.016);
+  updateIA(0.016); // call twice to make them more responsive
+  iaPlayers.forEach(ai => {
+    if(!ai.alive) return;
+    drawRocket(ai, false);
+  });
+
+  // draw particles
+  drawParticles();
+
+  // draw bullets already done in drawBullets, but we need to check bullet vs asteroid handled earlier
+
+  // check bullets vs top-bound handled when moving bullets
+  // check bullets vs ia? bullets only hit asteroids in this design
+
+  // show IA scores
+  updateIAScoreDisplay();
+
+  // check win by any IA reaching GAME_WIN_SCORE
+  for(const ai of iaPlayers){
+    if(ai.score >= GAME_WIN_SCORE){
+      handleWin(ai.name);
+      return;
+    }
+  }
+
+  // check player win
+  if(score >= GAME_WIN_SCORE){ handleWin(pseudo); return; }
+
+  requestAnimationFrame(gameLoop);
+}
+
+/* -------------------------
+   IA & global small helpers
+   ------------------------- */
+function updateIA(){ // wrapper to call real update with dt placeholder
+  try { updateIA(0.016); } catch(e) { /* ignore */ }
+}
+
+/* -------------------------
+   Pause & Resume
+   ------------------------- */
+function togglePause(){
+  gamePaused = !gamePaused;
+  if(gamePaused){
+    pauseBtn.textContent = '▶ Reprendre';
+    screen.style.display = 'flex';
+    screen.innerHTML = `<h1>⏸ Pause ⏸</h1>
+      <button id="resumeBtn">Reprendre</button>
+      <button id="menuBtn">Menu</button>`;
+    document.getElementById('resumeBtn').onclick = ()=>{ resumeGame(); };
+    document.getElementById('menuBtn').onclick = ()=>{ menuMain(); gameRunning=false; };
+  } else resumeGame();
+}
+function resumeGame(){
+  screen.style.display='none';
+  pauseBtn.textContent = '⏸ Pause';
+  gamePaused=false;
+  requestAnimationFrame(gameLoop);
+}
+
+/* -------------------------
+   End game & Win handling
+   ------------------------- */
+function checkWin(){
+  if(score >= GAME_WIN_SCORE){ handleWin(pseudo); return; }
+  for(const ai of iaPlayers){
+    if(ai.score >= GAME_WIN_SCORE){ handleWin(ai.name); return; }
+  }
+}
+function handleWin(winnerName){
+  gameRunning=false;
+  celebrationActive = true;
+  screen.style.display='flex';
+  // make confetti particles
+  confettiParticles = [];
+  for(let i=0;i<150;i++){
+    confettiParticles.push({
+      x: Math.random()*canvas.width,
+      y: Math.random()*-canvas.height,
+      dx: (Math.random()*2-1)*2,
+      dy: 2 + Math.random()*4,
+      size: 4 + Math.random()*6,
+      color: ['#ff5f6d','#ffc371','#8ee5a1','#9aa7ff'][Math.floor(Math.random()*4)],
+      rot: Math.random()*360
+    });
+  }
+  // show celebration screen (animated)
+  const podiumHTML = `<div style="text-align:center;">
+      <div class="confettiMsg">🎉 Félicitations ! 🎉</div>
+      <p>Victoire: <strong>${winnerName}</strong></p>
+      <div class="smallText">Score final — ${pseudo}: ${score}${mode==='multi' ? ' | ' + iaPlayers.map(a=>`${a.name}:${a.score}`).join(' | ') : ''}</div>
+      <div style="margin-top:12px;">
+        <button id="replayBtn">Rejouer</button>
+        <button id="menuBtn2">Menu</button>
+      </div>
+    </div>`;
+  screen.innerHTML = podiumHTML;
+  document.getElementById('replayBtn').onclick = ()=>{ initGame(); };
+  document.getElementById('menuBtn2').onclick = ()=>{ menuMain(); gameRunning=false; };
+  // set bestSolo
+  if(mode==='solo' && score > bestSolo){ bestSolo = score; }
+  // animate confetti on canvas
+  animateConfetti();
+}
+
+function endGame(){
+  gameRunning=false;
+  screen.style.display='flex';
+  // podium or new record
+  let html = `<h1>🏁 Fin de partie 🏁</h1>`;
+  if(mode==='solo'){
+    if(score > bestSolo){ bestSolo = score; html += `<p>NEW RECORD: ${score}</p>`; }
+    else html += `<p>Score: ${score}</p>`;
+  } else {
+    // sort IA by score
+    const sorted = [...iaPlayers].sort((a,b)=>b.score - a.score);
+    html += `<div class="podium"><h3>Podium IA</h3><ol>`;
+    sorted.forEach((ai, idx) => html += `<li>${idx+1}. ${ai.name}: ${ai.score} ${ai.alive?'' : '(éliminé)'}</li>`);
+    html += `</ol></div>`;
+    html += `<p>${pseudo}: ${score}</p>`;
+  }
+  html += `<div style="margin-top:12px;"><button id="menuBtn3">Menu</button><button id="replayBtn2">Rejouer</button></div>`;
+  screen.innerHTML = html;
+  document.getElementById('menuBtn3').onclick = ()=>menuMain();
+  document.getElementById('replayBtn2').onclick = ()=>initGame();
+}
+
+/* -------------------------
+   Confetti animation (canvas overlay)
+   ------------------------- */
+function animateConfetti(){
+  const confettiLoop = () => {
+    // draw current confetti
+    ctx.clearRect(0,0,canvas.width,canvas.height); // we clear main canvas and redraw minimal background + confetti
+    // small dark background to keep feel
+    ctx.fillStyle='rgba(0,0,0,0.06)';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    // draw confetti
+    confettiParticles.forEach((p)=>{
+      p.x += p.dx; p.y += p.dy;
+      ctx.save();
+      ctx.translate(p.x,p.y);
+      ctx.rotate(p.rot * Math.PI/180);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.size/2, -p.size/2, p.size, p.size*0.6);
+      ctx.restore();
+      p.rot += 5;
+    });
+    // fade out & loop until user leaves screen
+    if(celebrationActive){
+      requestAnimationFrame(confettiLoop);
+    } else {
+      // stop
+    }
+  };
+  celebrationActive = true;
+  confettiLoop();
+}
+
+/* -------------------------
+   Start music/initial menu
+   ------------------------- */
+menuPseudo();
+
+/* -------------------------
+   Extra: make player laser usage controlled by 'laser' bonus
+   ------------------------- */
+// The player can only fire bullets when player.laser is true (granted by bonus).
+// We ensure laserFireCooldown tracks player firing.
+setInterval(()=>{
+  if(laserFireCooldown>0) laserFireCooldown--;
+}, 60);
+
+/* -------------------------
+   Safety: small interval to update display & timers
+   ------------------------- */
+setInterval(()=>{
+  // update timers for bonuses (visual blinking uses drawRocket)
+  updateBonusesTimers();
+  // slow update for player's laser cooldown too
+  if(laserFireCooldown>0) laserFireCooldown--;
+}, 100);
+
+</script>
+</body>
+</html>
